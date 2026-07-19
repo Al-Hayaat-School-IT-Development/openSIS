@@ -106,7 +106,9 @@ function executeSQL($myFile)
     $dbconn = createConnectionIns3($_SESSION['server'],$_SESSION['username'],$_SESSION['password'],$_SESSION['db'],$_SESSION['port']);
     
     // Enable trigger/function creation with binary logging
-    $dbconn->query("SET GLOBAL log_bin_trust_function_creators = 1");
+    // Azure MySQL denies SET GLOBAL (no SUPER); the flag is set as a server
+    // parameter instead, so a denial here is safe to ignore.
+    try { $dbconn->query("SET GLOBAL log_bin_trust_function_creators = 1"); } catch (mysqli_sql_exception $e) { /* server-level parameter already ON */ }
     
     $sql = file_get_contents($myFile);
     $sqllines = par_spt("/[\n]/",$sql);

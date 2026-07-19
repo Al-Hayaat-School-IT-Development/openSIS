@@ -32,7 +32,7 @@ $_SESSION['admin_pwd'] = md5($_POST['apassword']);
 $dbconn = new mysqli($_SESSION['host_mod'],$_SESSION['username'],$_SESSION['password'],$_SESSION['db']) ;
 if(isset($_REQUEST['username']) && $_REQUEST['username']!='')
         {
-           $result_username= $dbconn->fetch_assoc($dbconn->query('SELECT COUNT(1) as USERNAME_EX FROM login_authentication WHERE USERNAME=\''.$_REQUEST['username'].'\''));
+           $result_username = $dbconn->query('SELECT COUNT(1) as USERNAME_EX FROM login_authentication WHERE USERNAME=\''.$_REQUEST['username'].'\'')->fetch_assoc(); // upstream bug: fetch_assoc was called on the connection
         }
         if($result_username['USERNAME_EX']==0)
         {

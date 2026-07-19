@@ -30,9 +30,18 @@ include('../../RedirectModulesInc.php');
 
 include "lang/language.php";
 
-while (!UserSyear()) {
+// Upstream this was an UNBOUNDED busy-loop that hung the request forever
+// (504) whenever the session had no school year — e.g. logging in before the
+// school year's start date. Bounded retry, then fail with a clear message.
+$syear_retries = 0;
+while (!UserSyear() && $syear_retries++ < 3) {
     session_write_close();
     session_start();
+}
+if (!UserSyear()) {
+    echo '<div class="alert alert-danger">No active school year was found for today\'s date. '
+        . 'Please check School Setup &gt; School Years (the current date must fall between a year\'s start and end dates), then log in again.</div>';
+    exit;
 }
 
 if (isset($_REQUEST['modname']))

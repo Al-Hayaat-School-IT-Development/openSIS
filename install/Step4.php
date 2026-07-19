@@ -287,7 +287,7 @@ error_reporting(0);
                     }
 
                     var atSymbol = emailid.value.indexOf("@");
-                    var dot = emailid.value.indexOf(".");
+                    var dot = emailid.value.lastIndexOf("."); // upstream bug: indexOf rejects dots in the local part
 
                     if (atSymbol < 1) {
                         document.getElementById('error').innerHTML = '<span class="text-danger">Please enter a valid email ID.</span>';
