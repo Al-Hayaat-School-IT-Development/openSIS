@@ -3,14 +3,35 @@
  * StudentIngest.php — write-side companion to the read-only api/ endpoints.
  *
  * Accepts a JSON student payload from the al-hayaat website (POST) and creates
- * the student + enrollment + guardians in openSIS, replicating the "Add a
+ * the student + enrollment + contacts in openSIS, replicating the "Add a
  * Student" insert sequence (students -> user_file_upload -> login_authentication
  * -> medical_info -> student_enrollment -> people/students_join_people/
  * student_address). Authenticated with api_key/api_secret against api_info, the
  * same credential table the read endpoints use.
  *
+ * Two openSIS conventions this file has to honour, both learned the hard way
+ * (see modules/students/includes/AddressInc.php and GeneralInfoInc.php):
+ *
+ *   1. A contact is only VISIBLE if it has a student_address row pointing back
+ *      at it. openSIS reads every contact with
+ *        FROM people p, student_address sa
+ *        WHERE p.STAFF_ID = sa.PEOPLE_ID AND sa.PEOPLE_ID IS NOT NULL
+ *      so a people row with no matching address row renders as a card with
+ *      every field blank — only the relationship (read separately from
+ *      students_join_people) shows. Every contact therefore gets an address
+ *      row whose `type` is its slot, even when we have no address to put in it.
+ *
+ *   2. The three contact slots are students_join_people.emergency_type
+ *      'Primary' / 'Secondary' / 'Other'. Primary and Secondary are the two
+ *      named cards on the Addresses & Contacts tab; 'Other' is the contact
+ *      list beneath them. Guardians fill the slots in order; the family's
+ *      outside emergency contact goes to 'Other' with is_emergency = 'Y',
+ *      which is the "This is an emergency contact" checkbox.
+ *
  * Idempotent: a student already matching first+last+birthdate is returned as-is
- * (created:false) rather than duplicated, so a retried push is safe.
+ * (created:false) rather than duplicated, so a retried push is safe. It does
+ * NOT update an existing student — a changed household needs an edit in
+ * openSIS (or a delete + re-push).
  *
  * Response (JSON): { "student_id": <int>, "created": <bool> }
  * On error:        { "error": "<message>" } with a 4xx/5xx status.
@@ -153,46 +174,75 @@ if ($existing_id !== null) {
 }
 
 // ── Resolve enrollment references (grade is mandatory) ───────────────────────
+// Match the grade on EITHER title or short_name: School Setup holds both
+// ('Junior Kindergarten' / 'JK'), and the website's grade list is a mix of the
+// two ('JK', 'SK', 'Grade 1'). Matching title alone rejected every JK and SK
+// applicant. Whitespace is collapsed so 'Grade  1' still resolves.
 $gradeTitle = s($body, 'enrollment', 'gradeTitle');
+$gradeNeedle = e($conn, preg_replace('/\s+/', ' ', trim($gradeTitle)));
 $grade_id = scalar(
     $conn,
     "SELECT id FROM school_gradelevels
-     WHERE school_id = $school_id AND LOWER(title) = LOWER('" . e($conn, $gradeTitle) . "') LIMIT 1"
+     WHERE school_id = $school_id
+       AND (LOWER(TRIM(title)) = LOWER('$gradeNeedle') OR LOWER(TRIM(short_name)) = LOWER('$gradeNeedle'))
+     ORDER BY sort_order, id LIMIT 1"
 );
 if ($grade_id === null) {
-    fail(422, "Grade '" . $gradeTitle . "' is not configured in openSIS School Setup.");
+    // Name what IS configured — this error is the one an office admin sees, and
+    // guessing which spelling openSIS wants is the whole problem.
+    $configured = array();
+    if ($res = $conn->query("SELECT title, short_name FROM school_gradelevels WHERE school_id = $school_id ORDER BY sort_order, id")) {
+        while ($row = $res->fetch_assoc()) {
+            $configured[] = $row['title'] . ' (' . $row['short_name'] . ')';
+        }
+    }
+    fail(422, "Grade '" . $gradeTitle . "' is not configured in openSIS School Setup."
+        . (count($configured) ? ' Configured grades: ' . implode(', ', $configured) . '.' : ''));
 }
 
+// Section is optional in openSIS. Resolve only what was asked for — the old
+// "fall back to the first section by sort order" put every student, whatever
+// their grade, into whichever section happened to sort first.
 $sectionName = s($body, 'enrollment', 'sectionName');
+$section_id = null;
 if ($sectionName !== '') {
     $section_id = scalar(
         $conn,
         "SELECT id FROM school_gradelevel_sections
-         WHERE school_id = $school_id AND LOWER(name) = LOWER('" . e($conn, $sectionName) . "') LIMIT 1"
-    );
-} else {
-    $section_id = scalar(
-        $conn,
-        "SELECT id FROM school_gradelevel_sections WHERE school_id = $school_id ORDER BY sort_order, id LIMIT 1"
+         WHERE school_id = $school_id AND LOWER(TRIM(name)) = LOWER('" . e($conn, trim($sectionName)) . "') LIMIT 1"
     );
 }
 
-// Prefer an "enrollment" (add) code — openSIS codes end their type in 'E'.
+// The code for a brand-new enrolment is the one whose type is 'Add' ("New" in
+// the stock seed). Matching type LIKE '%E' hit 'TrnE' first and stamped every
+// new student "Transferred In".
 $enrollment_code = scalar(
     $conn,
-    "SELECT id FROM student_enrollment_codes WHERE syear = $syear AND type LIKE '%E' ORDER BY id LIMIT 1"
+    "SELECT id FROM student_enrollment_codes WHERE syear = $syear AND type = 'Add' ORDER BY id LIMIT 1"
 );
 if ($enrollment_code === null) {
-    $enrollment_code = scalar($conn, "SELECT id FROM student_enrollment_codes WHERE syear = $syear ORDER BY id LIMIT 1");
+    // No add code configured: an enrol-transfer code is the next best thing.
+    $enrollment_code = scalar(
+        $conn,
+        "SELECT id FROM student_enrollment_codes WHERE syear = $syear AND type = 'TrnE' ORDER BY id LIMIT 1"
+    );
 }
 
+// Honour the school's default calendar when one is marked, else the first.
 $calendar_id = scalar(
     $conn,
-    "SELECT calendar_id FROM school_calendars WHERE syear = $syear AND school_id = $school_id ORDER BY calendar_id LIMIT 1"
+    "SELECT calendar_id FROM school_calendars
+     WHERE syear = $syear AND school_id = $school_id
+     ORDER BY (default_calendar = 'Y') DESC, calendar_id LIMIT 1"
 );
 
+// Start date follows openSIS's own Add-a-Student rule (Student.php): the school
+// year's start if the year has not begun yet, otherwise today. Using the year
+// start unconditionally backdated a September enrolment to 1 July.
 $startDate = s($body, 'enrollment', 'startDate');
-if ($startDate === '') $startDate = $syear_start;
+if ($startDate === '') {
+    $startDate = ($syear_start > date('Y-m-d')) ? $syear_start : date('Y-m-d');
+}
 
 // Optional lookups (never fatal) — resolve BEFORE the transaction.
 $ethnicity_label = s($body, 'student', 'ethnicity');
@@ -205,6 +255,62 @@ $language_id = resolve_lookup($conn, 'language', 'language_id', 'language_name',
 // for either so the insert can't fail on a column name.
 $eth_col = column_exists($conn, 'students', 'ethnicity_id') ? 'ethnicity_id' : 'ethnicity';
 $lang_col = column_exists($conn, 'students', 'language_id') ? 'language_id' : 'language';
+
+// Custom student fields. openSIS stores a custom field's value in
+// students.CUSTOM_<custom_fields.id>, so the column name depends on the id the
+// row happened to get — resolve by title (see migrations/001) rather than
+// hardcoding CUSTOM_1. A field the school has not created is simply skipped.
+$custom_values = array();
+foreach (array(
+    'Previous School' => s($body, 'student', 'previousSchool'),
+    'How They Heard About Us' => s($body, 'additional', 'howDidYouHear'),
+    'Additional Notes' => s($body, 'additional', 'additionalNotes'),
+) as $title => $value) {
+    if ($value === '') continue;
+    $cf_id = scalar($conn, "SELECT id FROM custom_fields WHERE title = '" . e($conn, $title) . "' LIMIT 1");
+    if ($cf_id === null) continue;
+    $col = 'CUSTOM_' . (int)$cf_id;
+    if (!column_exists($conn, 'students', $col)) continue;
+    $custom_values[$col] = $value;
+}
+
+// openSIS renders a contact only if people.profile_id is one of the 'parent'
+// profiles (AddressInc.php builds its profile dropdown from user_profiles).
+// It is 4 in the stock seed, but read it rather than assume.
+$parent_profile_id = scalar($conn, "SELECT id FROM user_profiles WHERE profile = 'parent' ORDER BY id LIMIT 1");
+if ($parent_profile_id === null) $parent_profile_id = 4;
+
+$guardians_in = (isset($body['guardians']) && is_array($body['guardians']))
+    ? array_values($body['guardians'])
+    : array();
+
+/** '' -> NULL, so openSIS stores an absent field as absent. */
+function blank_to_null($v) {
+    $v = trim((string)$v);
+    return $v === '' ? null : $v;
+}
+
+/**
+ * A student_address row. `$type` is the slot ('Home Address', 'Primary',
+ * 'Secondary', 'Other'); `$people_id` is NULL only for the student's own home
+ * address. `$a` is the website's address shape and may be null, in which case
+ * the row exists purely to make its contact visible.
+ */
+function address_row($student_id, $syear, $school_id, $type, $people_id, $a) {
+    $a = is_array($a) ? $a : array();
+    return array(
+        'student_id' => $student_id,
+        'syear' => $syear,
+        'school_id' => $school_id,
+        'street_address_1' => blank_to_null(isset($a['street']) ? $a['street'] : ''),
+        'street_address_2' => blank_to_null(isset($a['unit']) ? $a['unit'] : ''),
+        'city' => blank_to_null(isset($a['city']) ? $a['city'] : ''),
+        'state' => blank_to_null(isset($a['province']) ? $a['province'] : ''),
+        'zipcode' => blank_to_null(isset($a['postalCode']) ? $a['postalCode'] : ''),
+        'type' => $type,
+        'people_id' => $people_id,
+    );
+}
 
 // ── Write everything in one transaction ──────────────────────────────────────
 $conn->begin_transaction();
@@ -225,6 +331,9 @@ try {
     $studentRow[$lang_col] = ($lang_col === 'language_id')
         ? $language_id
         : ($language_label === '' ? null : $language_label);
+    foreach ($custom_values as $col => $value) {
+        $studentRow[$col] = $value;
+    }
 
     $student_id = insert_row($conn, 'students', $studentRow);
 
@@ -306,65 +415,93 @@ try {
         'next_school' => $school_id,
     ));
 
-    // (g) guardians -> people + students_join_people (+ Home Address for primary)
-    $guardians = (isset($body['guardians']) && is_array($body['guardians'])) ? $body['guardians'] : array();
-    foreach ($guardians as $g) {
+    // (g) the student's own home address (type 'Home Address', people_id NULL).
+    // Taken from the primary guardian, who carries the household address.
+    $household_address = (isset($guardians_in[0]['address']) && is_array($guardians_in[0]['address']))
+        ? $guardians_in[0]['address']
+        : null;
+    if ($household_address !== null) {
+        insert_row($conn, 'student_address', address_row(
+            $student_id, $syear, $school_id, 'Home Address', null, $household_address
+        ));
+    }
+
+    // (h) contacts. Guardians take the Primary and Secondary slots in the order
+    // the website sent them, any further guardians land in the 'Other' list,
+    // and the family's outside emergency contact goes to 'Other' flagged as an
+    // emergency contact. Every one of them also gets a student_address row
+    // carrying its people_id — see convention (1) at the top of this file.
+    $contacts = array();
+    foreach ($guardians_in as $g) {
         if (!is_array($g)) continue;
         $gFirst = isset($g['firstName']) ? trim((string)$g['firstName']) : '';
         $gLast = isset($g['lastName']) ? trim((string)$g['lastName']) : '';
         if ($gFirst === '' && $gLast === '') continue;
-        $isPrimary = !empty($g['isPrimary']);
+        $contacts[] = array(
+            'firstName' => $gFirst,
+            'lastName' => $gLast,
+            'relationship' => (isset($g['relationship']) && $g['relationship'] !== '') ? (string)$g['relationship'] : 'Guardian',
+            'cellPhone' => isset($g['cellPhone']) ? $g['cellPhone'] : '',
+            'homePhone' => isset($g['homePhone']) ? $g['homePhone'] : '',
+            'email' => isset($g['email']) ? $g['email'] : '',
+            'custody' => !empty($g['custody']),
+            'isEmergency' => false,
+            // Guardians share the household address.
+            'address' => $household_address,
+        );
+    }
+
+    $eFirst = s($body, 'emergency', 'firstName');
+    $eLast = s($body, 'emergency', 'lastName');
+    if ($eFirst !== '' || $eLast !== '') {
+        $contacts[] = array(
+            'firstName' => $eFirst,
+            'lastName' => $eLast,
+            'relationship' => s($body, 'emergency', 'relationship', 'Emergency'),
+            'cellPhone' => s($body, 'emergency', 'phone'),
+            'homePhone' => '',
+            'email' => '',
+            'custody' => false,
+            // Forced into 'Other' below: the emergency contact is not a
+            // guardian, so it must not displace a parent from a named slot.
+            'isEmergency' => true,
+            'address' => null,
+        );
+    }
+
+    $guardian_slots = array('Primary', 'Secondary');
+    $guardian_index = 0;
+    foreach ($contacts as $c) {
+        if ($c['isEmergency'] || $guardian_index >= count($guardian_slots)) {
+            $slot = 'Other';
+        } else {
+            $slot = $guardian_slots[$guardian_index];
+            $guardian_index++;
+        }
+
         $person_id = insert_row($conn, 'people', array(
             'current_school_id' => $school_id,
             'profile' => 'parent',
-            'profile_id' => 4,
-            'first_name' => $gFirst,
-            'last_name' => $gLast,
-            'cell_phone' => isset($g['cellPhone']) ? (string)$g['cellPhone'] : null,
-            'home_phone' => isset($g['homePhone']) ? (string)$g['homePhone'] : null,
-            'email' => (isset($g['email']) && $g['email'] !== '') ? (string)$g['email'] : null,
-            'custody' => !empty($g['custody']) ? 'Y' : null,
+            'profile_id' => $parent_profile_id,
+            'first_name' => $c['firstName'],
+            'last_name' => $c['lastName'],
+            'cell_phone' => blank_to_null($c['cellPhone']),
+            'home_phone' => blank_to_null($c['homePhone']),
+            'email' => blank_to_null($c['email']),
+            'custody' => $c['custody'] ? 'Y' : null,
         ));
         insert_row($conn, 'students_join_people', array(
             'student_id' => $student_id,
             'person_id' => $person_id,
-            'relationship' => isset($g['relationship']) && $g['relationship'] !== '' ? (string)$g['relationship'] : 'Guardian',
-            'emergency_type' => $isPrimary ? 'Primary' : 'Other',
+            'relationship' => $c['relationship'],
+            'is_emergency' => $c['isEmergency'] ? 'Y' : null,
+            'emergency_type' => $slot,
         ));
-        if ($isPrimary && isset($g['address']) && is_array($g['address'])) {
-            $a = $g['address'];
-            insert_row($conn, 'student_address', array(
-                'student_id' => $student_id,
-                'syear' => $syear,
-                'school_id' => $school_id,
-                'street_address_1' => isset($a['street']) ? (string)$a['street'] : null,
-                'street_address_2' => (isset($a['unit']) && $a['unit'] !== '') ? (string)$a['unit'] : null,
-                'city' => isset($a['city']) ? (string)$a['city'] : null,
-                'state' => isset($a['province']) ? (string)$a['province'] : null,
-                'zipcode' => isset($a['postalCode']) ? (string)$a['postalCode'] : null,
-                'type' => 'Home Address',
-            ));
-        }
-    }
-
-    // (h) emergency contact -> people + students_join_people (flagged emergency)
-    $eFirst = s($body, 'emergency', 'firstName');
-    $eLast = s($body, 'emergency', 'lastName');
-    if ($eFirst !== '' || $eLast !== '') {
-        $ep_id = insert_row($conn, 'people', array(
-            'current_school_id' => $school_id,
-            'profile' => 'parent',
-            'profile_id' => 4,
-            'first_name' => $eFirst,
-            'last_name' => $eLast,
-            'cell_phone' => s($body, 'emergency', 'phone', null),
-        ));
-        insert_row($conn, 'students_join_people', array(
-            'student_id' => $student_id,
-            'person_id' => $ep_id,
-            'relationship' => s($body, 'emergency', 'relationship', 'Emergency'),
-            'is_emergency' => 'Y',
-            'emergency_type' => 'Secondary',
+        // The row that makes the contact visible. It is written even when we
+        // have no address for them — openSIS's contact query joins on
+        // people_id, so without this row the whole card renders empty.
+        insert_row($conn, 'student_address', address_row(
+            $student_id, $syear, $school_id, $slot, $person_id, $c['address']
         ));
     }
 
