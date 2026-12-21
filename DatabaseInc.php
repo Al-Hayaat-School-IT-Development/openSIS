@@ -32,13 +32,25 @@ require_once "functions/PragRepFnc.php";
 function db_start()
 {
     global $DatabaseServer, $DatabaseUsername, $DatabasePassword, $DatabaseName, $DatabasePort, $DatabaseType, $connection;
+    if ($connection instanceof mysqli) {
+        try {
+            if ($connection->connect_errno === 0 && $connection->thread_id) {
+                return $connection;
+            }
+        } catch (\Throwable $e) {
+            // Connection was closed; fall through to reconnect.
+        }
+    }
+
     $connection = new ConnectDBOpensis();
     switch ($DatabaseType) {
         case 'mysqli':
 
             if ($connection->auto_init == true) {
                 $connection = $connection->init($DatabaseServer, $DatabaseUsername, $DatabasePassword, $DatabaseName);
-                mysqli_set_charset($connection, "utf8");
+                if ($connection instanceof mysqli) {
+                    mysqli_set_charset($connection, "utf8");
+                }
             }
             break;
     }
@@ -57,34 +69,13 @@ function db_start()
 
 
 ##### Connection help #####
-if (!empty($DatabaseServer) && !empty($DatabaseUsername) && !empty($DatabaseName))
-    $connection = mysqli_connect($DatabaseServer, $DatabaseUsername, $DatabasePassword, $DatabaseName);
-
-    if ($connection) {
-        $result = $connection->query("SHOW VARIABLES WHERE VARIABLE_NAME = 'event_scheduler'");
-        if($result && mysqli_num_rows($result) === 0){
-            if ($result && mysqli_num_rows($result) > 0) {
-                $row = mysqli_fetch_assoc($result);
-                if (strtolower($row['Value']) !== 'on') {
-                $connection->query("SET GLOBAL event_scheduler = ON");
-                }
-            }
-            $result = mysqli_query($conn, "SELECT @@GLOBAL.sql_mode AS sql_mode");
-            if ($result && mysqli_num_rows($result) > 0) {
-                $row = mysqli_fetch_assoc($result);
-                if (strtoupper($row['sql_mode']) !== 'NO_ENGINE_SUBSTITUTION') {
-                $connection->query("SET @@GLOBAL.sql_mode = 'NO_ENGINE_SUBSTITUTION'");
-                }
-            }
-            $result = mysqli_query($conn, "SELECT @@GLOBAL.log_bin_trust_function_creators AS lbtfc");
-            if ($result && mysqli_num_rows($result) > 0) {
-                $row = mysqli_fetch_assoc($result);
-                if ((int)$row['lbtfc'] !== 1) {
-                $connection->query("SET @@GLOBAL.log_bin_trust_function_creators = 1");
-                }
-            }
-        }   
+if (!empty($DatabaseServer) && !empty($DatabaseUsername) && !empty($DatabaseName)) {
+    $connection = mysqli_connect($DatabaseServer, $DatabaseUsername, $DatabasePassword, $DatabaseName, (int)($DatabasePort ?: 3306));
+    if ($connection instanceof mysqli && $connection->connect_errno === 0) {
+        mysqli_set_charset($connection, "utf8");
+        $connection->query("SET SESSION sql_mode = ''");
     }
+}
 
 # ---------- #
 #  Debugger  #
@@ -108,14 +99,25 @@ function DBQuery($sql)
     // $connection = db_start();
 
     if (!empty($_SESSION['STAFF_ID'])) {
-        $userId = $_SESSION['STAFF_ID'];
+        $userId = (int)$_SESSION['STAFF_ID'];
     } elseif (!empty($_SESSION['STUDENT_ID'])) {
-        $userId = $_SESSION['STUDENT_ID'];
+        $userId = (int)$_SESSION['STUDENT_ID'];
     } else {
-        $userId = '';
+        $userId = null;
     }
-    if (!empty($userId))
-        $connection->query("set @userId= $userId;");
+    static $lastUserId = null;
+    static $lastConnId = null;
+    $connId = ($connection instanceof mysqli) ? spl_object_id($connection) : null;
+    if ($connId !== null) {
+        if ($userId !== null && ($connId !== $lastConnId || $userId !== $lastUserId)) {
+            $connection->query("SET @userId = $userId;");
+            $lastConnId = $connId;
+            $lastUserId = $userId;
+        } elseif ($userId === null && $connId === $lastConnId && $lastUserId !== null) {
+            $connection->query("SET @userId = NULL;");
+            $lastUserId = null;
+        }
+    }
     switch ($DatabaseType) {
         case 'mysqli':
 

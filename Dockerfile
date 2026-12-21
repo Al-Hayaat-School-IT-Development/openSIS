@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxml2-dev \
       unzip \
     && docker-php-ext-configure gd --with-jpeg --with-freetype \
-    && docker-php-ext-install -j"$(nproc)" mysqli gd zip curl xml \
+    && docker-php-ext-install -j"$(nproc)" mysqli gd zip curl xml opcache \
     && rm -rf /var/lib/apt/lists/*
     # NOTE: do not purge the lib*-dev packages — `--auto-remove` also removes the
     # runtime .so libraries (libzip.so.5 etc.), silently breaking the compiled
@@ -34,6 +34,26 @@ RUN { \
       echo 'log_errors=On'; \
       echo 'auto_prepend_file=/usr/local/etc/php/docker-php-prepend.php'; \
     } > /usr/local/etc/php/conf.d/opensis.ini
+
+# OPcache cuts per-request compilation of ~80 PHP files in Warehouse.php.
+# Keep validate_timestamps=1 so runtime writes (e.g. Rollover.php rewriting Data.php) are picked up.
+RUN { \
+      echo 'opcache.enable=1'; \
+      echo 'opcache.memory_consumption=128'; \
+      echo 'opcache.interned_strings_buffer=16'; \
+      echo 'opcache.max_accelerated_files=4000'; \
+      echo 'opcache.validate_timestamps=1'; \
+      echo 'opcache.revalidate_freq=10'; \
+    } > /usr/local/etc/php/conf.d/opcache.ini
+
+# Enable browser caching for versioned static CSS, JS, and fonts only.
+# Exclude raster images (.png/.jpg/.gif) so updated student photos/logos are not served stale.
+RUN a2enmod expires headers && { \
+      echo '<FilesMatch "\.(css|js|woff2?|ttf|eot|otf|svg)$">'; \
+      echo '    Header set Cache-Control "public, max-age=604800"'; \
+      echo '</FilesMatch>'; \
+    } > /etc/apache2/conf-available/opensis-cache.conf \
+    && a2enconf opensis-cache
 
 COPY docker-php-prepend.php /usr/local/etc/php/docker-php-prepend.php
 
