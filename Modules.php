@@ -103,13 +103,13 @@ if (!isset($_REQUEST['_openSIS_PDF'])) {
     echo '<link href="assets/css/icons/icomoon/styles.css" rel="stylesheet" type="text/css">';
     echo '<link href="assets/css/bootstrap.css" rel="stylesheet" type="text/css">';
     echo '<link href="assets/css/icons/fontawesome/styles.min.css" rel="stylesheet" type="text/css">';
-    echo '<link href="assets/css/core.css?v=' . rand(0000, 99999) . '" rel="stylesheet" type="text/css">';
-    echo '<link href="assets/js/plugins/pickers/bootstrap-datepicker/css/bootstrap-datepicker.css?v=' . rand(0000, 99999) . '" rel="stylesheet" type="text/css">';
+    echo '<link href="assets/css/core.css?v=9.3.7" rel="stylesheet" type="text/css">';
+    echo '<link href="assets/js/plugins/pickers/bootstrap-datepicker/css/bootstrap-datepicker.css?v=9.3.7" rel="stylesheet" type="text/css">';
     echo '<link href="assets/js/plugins/pickers/clockpicker/bootstrap-clockpicker.min.css" rel="stylesheet" type="text/css">';
     echo '<link href="assets/css/components.css?v=1.2" rel="stylesheet" type="text/css">';
-    echo '<link href="assets/css/colors.css?v=' . rand(0000, 99999) . '" rel="stylesheet" type="text/css">';
-    echo '<link href="assets/css/custom.css?v=' . rand(0000, 99999) . '" rel="stylesheet" type="text/css">';
-    echo '<link href="assets/css/extras/css-checkbox-switch.css?v=' . rand(0000, 99999) . '" rel="stylesheet" type="text/css">';
+    echo '<link href="assets/css/colors.css?v=9.3.7" rel="stylesheet" type="text/css">';
+    echo '<link href="assets/css/custom.css?v=9.3.7" rel="stylesheet" type="text/css">';
+    echo '<link href="assets/css/extras/css-checkbox-switch.css?v=9.3.7" rel="stylesheet" type="text/css">';
 
     /*
      * Include Javascript Core Files
@@ -140,13 +140,13 @@ if (!isset($_REQUEST['_openSIS_PDF'])) {
     echo '<script type="text/javascript" src="assets/js/plugins/jspdf/autotable/jspdf.plugin.autotable.min.js"></script>';
 
     /* JS Initializers */
-    echo '<script type="text/javascript" src="assets/js/core/app.js?v=' . rand(0000, 99999) . '"></script>';
+    echo '<script type="text/javascript" src="assets/js/core/app.js?v=9.3.7"></script>';
     echo '<script type="text/javascript" src="assets/js/pages/components_popups.js"></script>';
     echo '<script type="text/javascript" src="assets/js/plugins/ui/ripple.min.js"></script>';
     echo '<script type="text/javascript" src="assets/js/pages/form_select2.js"></script>';
     echo '<script type="text/javascript" src="assets/js/pages/picker_date.js"></script>';
     echo '<script type="text/javascript" src="assets/js/pages/form_checkboxes_radios.js"></script>';
-    echo '<script type="text/javascript" src="js/Custom.js?v=' . rand(0000, 99999) . '"></script>';
+    echo '<script type="text/javascript" src="js/Custom.js?v=9.3.7"></script>';
     echo '<script type="text/javascript">
         $(function () {
             $(\'#loading-image\').hide();

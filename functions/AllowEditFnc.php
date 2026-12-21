@@ -71,9 +71,6 @@ function AllowEdit($modname = false)
             else
                 return $_openSIS['allow_edit'];
         } elseif (User('PROFILE') == 'teacher') {
-            if (User('PROFILE_ID') != '')
-                $_openSIS['AllowEdit'] = DBGet(DBQuery('SELECT MODNAME FROM profile_exceptions WHERE PROFILE_ID=\'' . User('PROFILE_ID') . '\' AND CAN_EDIT=\'Y\''), array(), array('MODNAME'));
-
             if ($modname == 'attendance/StudentSummary.php')
                 return true;
 
@@ -116,6 +113,9 @@ function AllowEdit($modname = false)
             elseif ($modname == 'users/TeacherPrograms.php?include=attendance/TakeAttendance.php')
                 return true;
             else {
+                if (empty($_openSIS['AllowEdit']) && User('PROFILE_ID') != '') {
+                    $_openSIS['AllowEdit'] = DBGet(DBQuery('SELECT MODNAME FROM profile_exceptions WHERE PROFILE_ID=\'' . User('PROFILE_ID') . '\' AND CAN_EDIT=\'Y\''), array(), array('MODNAME'));
+                }
                 if (!$_openSIS['AllowEdit'])
                     $_openSIS['AllowEdit'] = array(true);
 
